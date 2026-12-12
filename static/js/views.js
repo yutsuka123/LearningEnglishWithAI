@@ -7518,7 +7518,9 @@ export async function admin(root) {
         const detail = [["探索", d.probe], ["ログイン失敗", d.authfail], ["429", d.ratelimited], ["4xx", d.errors4xx]]
           .filter((x) => x[1] > 0).map(([l, n]) => `${l}${n}`).join("・");
         const time = d.last_time_jst ? `最終 ${escapeHtml(d.last_time_jst)}` : "時刻不明";
-        return `<div>${escapeHtml(dayShort(d.day))} ${time} ${levelLabel[d.level] || ""} ${escapeHtml(detail)}</div>`;
+        // 狭い列でも「最終 17:53:03」「探索3」が途中で折り返さないよう、意味のかたまりごとに折り返しを止める
+        const nw = (s) => `<span style="white-space:nowrap">${s}</span>`;
+        return `<div>${nw(`${escapeHtml(dayShort(d.day))} ${time}`)} ${nw(`${levelLabel[d.level] || ""} ${escapeHtml(detail || "（動き始めの印）")}`)}</div>`;
       }).join("");
       const shown = h.recent_days.length;
       const count = h.flagged_days > shown ? `最新${shown}日分／全${h.flagged_days}日` : `${h.flagged_days}日`;

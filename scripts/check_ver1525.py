@@ -126,6 +126,23 @@ with db() as conn:
     check("日またぎ: 開始日の印は時刻不明、逆順で届いても最終時刻を保つ",
           times["2026-11-07"] is None and times["2026-11-08"] == "2026-11-07 15:02:06", times)
 
+# ver1.5.26: 旧版が取り込んだ行(last_seen空)は、同じIP・同じ日(JST)の要約が残っていれば起動時に埋める。印は空のまま。
+IP_BF = "198.51.100.77"
+with db() as conn:
+    conn.execute("INSERT INTO suspicious_access (ip, first_seen, last_seen, total, probe, authfail, ratelimited, errors4xx, paths, ua, exempt) "
+                 "VALUES (?, '2026-11-09 14:50:00', '2026-11-09 15:10:00', 9, 3, 0, 0, 0, '[]', 'x', 0)", (IP_BF,))
+    conn.execute("INSERT INTO suspicious_access_days (ip, day, total, probe) VALUES (?, '2026-11-10', 9, 3)", (IP_BF,))
+    conn.execute("INSERT INTO suspicious_access_days (ip, day) VALUES (?, '2026-11-09')", (IP_BF,))
+init_db()
+init_db()
+with db() as conn:
+    bf = dict(conn.execute("SELECT day, last_seen FROM suspicious_access_days WHERE ip=?", (IP_BF,)))
+    check("移行: 旧版の取り込み行は要約の最終時刻で埋め、開始日の印は空のまま(2回起動でも同じ)",
+          bf == {"2026-11-10": "2026-11-09 15:10:00", "2026-11-09": None}, bf)
+    conn.execute("DELETE FROM suspicious_access_days WHERE ip=?", (IP_BF,))
+    conn.execute("DELETE FROM suspicious_access WHERE ip=?", (IP_BF,))
+    conn.commit()
+
 # ---------------------------------------------------------------- 2) 起動時の取り込み(INSERT OR IGNORE・冪等)
 with db() as conn:
     conn.execute("INSERT INTO suspicious_access (ip, first_seen, last_seen, total, probe, authfail, ratelimited, errors4xx, paths, ua, exempt) "

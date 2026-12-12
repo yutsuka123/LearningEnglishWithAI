@@ -1192,6 +1192,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
         SELECT ip, date(last_seen, '+9 hours'), total, probe, authfail, ratelimited, errors4xx, last_seen
         FROM logs.suspicious_access WHERE exempt = 0
     """)
+    # ver1.5.25までに取り込んだ行は last_seen が空。同じIP・同じ日(JST)の要約が30日以内に残っていれば
+    # その最終時刻で埋める(空欄だけ・何度走っても同じ)。開始日の印は該当しないので空のまま=「時刻不明」。
+    conn.execute("""
+        UPDATE logs.suspicious_access_days
+        SET last_seen = (SELECT s.last_seen FROM logs.suspicious_access s
+                         WHERE s.ip = suspicious_access_days.ip AND s.exempt = 0
+                           AND date(s.last_seen, '+9 hours') = suspicious_access_days.day)
+        WHERE last_seen IS NULL AND EXISTS (
+            SELECT 1 FROM logs.suspicious_access s
+            WHERE s.ip = suspicious_access_days.ip AND s.exempt = 0
+              AND date(s.last_seen, '+9 hours') = suspicious_access_days.day)
+    """)
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(words)")}
     if "level" not in cols:
         conn.execute("ALTER TABLE words ADD COLUMN level TEXT DEFAULT ''")
