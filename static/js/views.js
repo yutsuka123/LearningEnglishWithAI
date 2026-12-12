@@ -7513,13 +7513,16 @@ export async function admin(root) {
         + `${h.visits.last !== h.visits.first ? `〜${escapeHtml(dayShort(h.visits.last))}` : ""}`
         + `${h.visits.bots ? `・bot印${h.visits.bots}` : ""}）</div>`);
     }
-    if ((h.recent_days || []).length > 1) {
+    if ((h.recent_days || []).length) {
       const lines = h.recent_days.map((d) => {
         const detail = [["探索", d.probe], ["ログイン失敗", d.authfail], ["429", d.ratelimited], ["4xx", d.errors4xx]]
           .filter((x) => x[1] > 0).map(([l, n]) => `${l}${n}`).join("・");
-        return `<div>${escapeHtml(dayShort(d.day))} ${levelLabel[d.level] || ""} ${escapeHtml(detail || "（動き始めの印）")}</div>`;
+        const time = d.last_time_jst ? `最終 ${escapeHtml(d.last_time_jst)}` : "時刻不明";
+        return `<div>${escapeHtml(dayShort(d.day))} ${time} ${levelLabel[d.level] || ""} ${escapeHtml(detail)}</div>`;
       }).join("");
-      rows.push(`<details><summary class="muted">日ごとの記録（${h.flagged_days}日）</summary>${lines}</details>`);
+      const shown = h.recent_days.length;
+      const count = h.flagged_days > shown ? `最新${shown}日分／全${h.flagged_days}日` : `${h.flagged_days}日`;
+      rows.push(`<details><summary class="muted">日ごとの記録（${count}）日本時間</summary>${lines}</details>`);
     }
     return rows.join("");
   }
@@ -7623,7 +7626,8 @@ export async function admin(root) {
         <p class="muted mt">※ 履歴の記録の始まり: 怪しいアクセスの一覧=${escapeHtml(hs.flagged ? dayShort(hs.flagged) : "—")}／
           自動遮断(fail2ban)=${escapeHtml(hs.ban ? dayShort(hs.ban) : "—")}。これより前の動きは「🆕 初めて」と出ても、実際には過去にもあった可能性があります。
           同じ会社・同じ国の別IPが続く場合(例: 同じクラウド事業者)は、IPが違うので「再来」にはなりません。
-          逆に、日付(日本時間)をまたいで続いた1回の動き（23時台〜翌0時台など）は、翌日以降に「再来」と出ることがあります（日ごとの記録の時刻で見分けてください）。</p>`;
+          日付(日本時間)をまたいで続いた1回の動き（23時台〜翌0時台など）は、翌日以降に「再来」と出ることがあります。
+          日ごとの記録には確認できた最終時刻を表示します。開始日の印だけの記録や時刻が残っていない過去の記録は「時刻不明」と表示します。</p>`;
       }
       const mrows = mres.blocks.map((b) => {
         const st = { active: "🚫 遮断中", pending: "⏳ 反映待ち", expired: "期限切れ",

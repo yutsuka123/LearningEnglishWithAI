@@ -796,6 +796,7 @@ CREATE INDEX IF NOT EXISTS logs.idx_suspicious_access_last
 --   day          = 日本時間の暦日(YYYY-MM-DD)。24時間の窓がまたぐ2日のうち、最後に動いた日に件数を、
 --                  最初に動いた日には印(件数0)を入れる。同じ日の再取り込みは各件数の最大値で更新。
 --   probe 等     = suspicious_accessと同じ意味(その日の窓での件数)
+--   last_seen    = この日に確認した最終時刻(UTC)。開始日の印だけ・旧記録で時刻不明ならNULL。
 -- 30日で消えるsuspicious_accessと違い360日保持(IPの保持期限360日以内)。取り込み時に古い行を削除する。
 -- 起動時に、いまあるsuspicious_accessの行も一度だけ取り込む(INSERT OR IGNORE=何度走っても同じ)。
 CREATE TABLE IF NOT EXISTS logs.suspicious_access_days (
@@ -807,14 +808,11 @@ CREATE TABLE IF NOT EXISTS logs.suspicious_access_days (
     ratelimited INTEGER NOT NULL DEFAULT 0,
     errors4xx   INTEGER NOT NULL DEFAULT 0,
     updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    last_seen   TEXT,
     PRIMARY KEY (ip, day)
 );
 CREATE INDEX IF NOT EXISTS logs.idx_suspicious_access_days_day
     ON suspicious_access_days(day);
-INSERT OR IGNORE INTO logs.suspicious_access_days
-    (ip, day, total, probe, authfail, ratelimited, errors4xx)
-    SELECT ip, date(last_seen, '+9 hours'), total, probe, authfail, ratelimited, errors4xx
-    FROM logs.suspicious_access WHERE exempt = 0;
 
 -- 管理画面から手動で行うブロック(2026-10-31・ver1.5.22)。アプリは「このIPを・この期間」と
 -- 記録するだけで、ホストのfail2ban(eigo-manual-*のjail)への反映はホスト側cron
@@ -1186,6 +1184,14 @@ def _seed_words(conn: sqlite3.Connection) -> None:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns introduced after the first release (idempotent)."""
+    # 旧DBでも列の追加後に要約を取り込む。取り込み時刻(updated_at)を最終アクセスと混同しない。
+    _add_col(conn, "suspicious_access_days", "last_seen", "last_seen TEXT")
+    conn.execute("""
+        INSERT OR IGNORE INTO logs.suspicious_access_days
+            (ip, day, total, probe, authfail, ratelimited, errors4xx, last_seen)
+        SELECT ip, date(last_seen, '+9 hours'), total, probe, authfail, ratelimited, errors4xx, last_seen
+        FROM logs.suspicious_access WHERE exempt = 0
+    """)
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(words)")}
     if "level" not in cols:
         conn.execute("ALTER TABLE words ADD COLUMN level TEXT DEFAULT ''")

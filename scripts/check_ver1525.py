@@ -111,6 +111,21 @@ check("history: 訪問記録・ログイン失敗は参考情報(これだけで
 h = ip_blocks.build_history("2026-11-03 14:00:00", [], [], [], None, None)
 check("history: 何も無ければ空(max_levelはNone)", not h["repeat"] and h["flagged_days"] == 0 and h["max_level"] is None and h["visits"] is None and h["login"] is None, h)
 
+# ver1.5.25と同じ時刻列のない表から移行する。記録済みの日に架空の時刻を補わない。
+with db() as conn:
+    conn.execute("ALTER TABLE logs.suspicious_access_days DROP COLUMN last_seen")
+    conn.execute("INSERT INTO suspicious_access_days (ip, day, probe) VALUES (?, '2026-11-06', 2)", (IP_A,))
+init_db()
+with db() as conn:
+    old = conn.execute("SELECT probe, last_seen FROM suspicious_access_days WHERE ip=?", (IP_A,)).fetchone()
+    check("旧DBの移行: 件数を保ち、時刻不明はNULL", tuple(old) == (2, None))
+    for end in ("15:01:05", "15:02:06", "15:00:06"):
+        system._record_suspect_days(conn, IP_A, "2026-11-07 14:57:00", "2026-11-07 " + end,
+                                    system.SuspectIn(**item(IP_A, probe=3)))
+    times = dict(conn.execute("SELECT day, last_seen FROM suspicious_access_days WHERE ip=?", (IP_A,)))
+    check("日またぎ: 開始日の印は時刻不明、逆順で届いても最終時刻を保つ",
+          times["2026-11-07"] is None and times["2026-11-08"] == "2026-11-07 15:02:06", times)
+
 # ---------------------------------------------------------------- 2) 起動時の取り込み(INSERT OR IGNORE・冪等)
 with db() as conn:
     conn.execute("INSERT INTO suspicious_access (ip, first_seen, last_seen, total, probe, authfail, ratelimited, errors4xx, paths, ua, exempt) "
@@ -160,7 +175,22 @@ r = c.post("/api/system/security-events/suspects", json={"items": [item(IP_A, pr
 with db() as conn:
     bigger = conn.execute("SELECT probe, total FROM suspicious_access_days WHERE ip = ? AND day = ?", (IP_A, today_jst)).fetchone()
 check("ingest: 同じ日でも大きい値が来れば更新", bigger["probe"] == 9 and bigger["total"] == 90, dict(bigger))
-check("ingest: 取得依頼は1回だけ(キャッシュが無くても、依頼先が埋めるまでの再依頼は別の話=ここでは再依頼しても害なし)", True)
+# 重複した入力でも取得依頼は1件。1件が例外でも後続の取得と印の解除が済むこと。
+enrich_calls.clear()
+def fail_first(ip):
+    enrich_calls.append(ip)
+    if len(enrich_calls) == 1:
+        raise sqlite3.OperationalError("simulated cache failure")
+
+geoip.enrich_ip = fail_first
+try:
+    r = c.post("/api/system/security-events/suspects",
+               json={"items": [item(IP_A), item(IP_A), item(IP_B)]}, headers=H)
+    check("ingest: 重複IPは1回のみ依頼し、例外後も次のIPを処理する",
+          r.json()["geo_queued"] == 2 and enrich_calls == [IP_A, IP_B], r.json())
+    check("ingest: 例外後も全件の取得中の印を解除", not system._GEO_INFLIGHT)
+finally:
+    geoip.enrich_ip = enrich_calls.append
 
 # 国あり/国なし(問い合わせ済み)のキャッシュ・上限
 with db() as conn:
@@ -287,6 +317,9 @@ check("履歴: 訪問記録(bot印つき)とログイン失敗が参考情報と
 check("履歴: 今回だけのIP(遮断の試験運転dryrunのみ)は『初めて』", not hB["repeat"] and hB["bans"]["count"] == 0, hB)
 check("履歴: 記録の始まり(history_since)が返る", res["history_since"]["flagged"] is not None and res["history_since"]["ban"] is not None, res["history_since"])
 check("履歴: 一覧は既定の並び(危険度順)のまま", [x["level"] for x in res["items"]] == sorted([x["level"] for x in res["items"]], key=lambda v: {"high": 0, "mid": 1, "low": 2}[v]))
+expected_time = (datetime.fromtimestamp(now - 60, timezone.utc) + timedelta(hours=9)).strftime("%H:%M:%S")
+check("履歴: 最終時刻は日本時間、旧履歴は時刻不明",
+      hA["recent_days"][0]["last_time_jst"] == expected_time and hA["recent_days"][-1]["last_time_jst"] is None)
 # 生のIPが履歴の部分に紛れ込んでいない(管理者向けだがipは項目のipだけ)
 dump = json.dumps({k: byip[IP_A][k] for k in ("geo", "history")})
 check("履歴/国: 応答のgeo・historyに生のIPを含めない", IP_A not in dump and IP_B not in json.dumps(byip[IP_B]["geo"]), dump[:120])
@@ -403,12 +436,13 @@ if subprocess.run(["which", "node"], capture_output=True).returncode == 0:
 
 # ---------------------------------------------------------------- 7) バージョン・記録
 cfg = (ROOT / "app" / "config.py").read_text(encoding="utf-8")
-check("バージョン: ver1.5.25", 'APP_VERSION = "ver1.5.25"' in cfg)
+ver = re.search(r'^APP_VERSION\s*=\s*"(ver\d+\.\d+\.\d+)"', cfg, re.M).group(1)
+check("バージョン: ver1.5.25以降", tuple(map(int, ver[3:].split("."))) >= (1, 5, 25), ver)
 cl_txt = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 check("CHANGELOG: ver1.5.25の見出し", re.search(r"^## ver1\.5\.25 ", cl_txt, re.M) is not None)
 rn = json.loads((ROOT / "release_notes.json").read_text(encoding="utf-8"))
 v0 = rn["versions"][0]
-check("release_notes: 先頭がver1.5.25(public/adminあり)", v0["version"] == "ver1.5.25" and v0["public"] and v0["admin"], v0.get("version"))
+check("release_notes: 先頭がAPP_VERSIONと一致(public/adminあり)", v0["version"] == ver and v0["public"] and v0["admin"], v0.get("version"))
 pub = " ".join(v0["public"])
 check("release_notes: publicに内部の機能名・IP・ブロック等を書かない", not re.search(r"ブロック|fail2ban|怪しい|IP|探索|再来|不審", pub), pub)
 

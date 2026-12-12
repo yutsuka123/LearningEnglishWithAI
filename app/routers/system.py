@@ -3327,6 +3327,9 @@ _GEO_LOCK = threading.Lock()
 def _geo_job(ip: str) -> None:
     try:
         geoip.enrich_ip(ip)
+    except Exception as exc:
+        # BackgroundTasksは順次実行。1件のDBエラーで後続の取得中の印まで残さない。
+        log.warning("怪しいアクセスの地域取得に失敗 (%s)", type(exc).__name__)
     finally:
         with _GEO_LOCK:
             _GEO_INFLIGHT.discard(ip)
@@ -3374,9 +3377,10 @@ def ingest_suspects(payload: SuspectsIn, background_tasks: BackgroundTasks):
             if not it.exempt:
                 _record_suspect_days(conn, str(ip), ip_blocks.epoch_to_utc(it.first_seen, now),
                                      ip_blocks.epoch_to_utc(it.last_seen, now), it)
-            with _GEO_LOCK:
-                busy = str(ip) in _GEO_INFLIGHT
-            if len(need_geo) < GEO_ENRICH_PER_INGEST and not busy:
+            if len(need_geo) < GEO_ENRICH_PER_INGEST and str(ip) not in need_geo:
+                with _GEO_LOCK:
+                    if str(ip) in _GEO_INFLIGHT:
+                        continue
                 g = conn.execute(
                     "SELECT COALESCE(country, '') AS country, fetched_at < datetime('now', '-1 day') AS stale "
                     "FROM ip_geo_cache WHERE ip = ?", (str(ip),)).fetchone()
@@ -3396,11 +3400,13 @@ def ingest_suspects(payload: SuspectsIn, background_tasks: BackgroundTasks):
             "DELETE FROM manual_blocks WHERE COALESCE(released_at, expires_at) < datetime('now', '-360 days')")
         _set_state(conn, "suspects_last_at")
         conn.commit()
-    for ip in need_geo:
-        with _GEO_LOCK:
-            _GEO_INFLIGHT.add(ip)
+    # DB確定までに別の取り込みが同じIPを依頼している場合もある。確認と予約は同じロック内で行う。
+    with _GEO_LOCK:
+        queued = [ip for ip in need_geo if ip not in _GEO_INFLIGHT]
+        _GEO_INFLIGHT.update(queued)
+    for ip in queued:
         background_tasks.add_task(_geo_job, ip)
-    return {"ok": True, "saved": saved, "skipped": skipped, "geo_queued": len(need_geo)}
+    return {"ok": True, "saved": saved, "skipped": skipped, "geo_queued": len(queued)}
 
 
 def _record_suspect_days(conn, ip: str, first_utc: str, last_utc: str, it) -> None:
@@ -3410,13 +3416,14 @@ def _record_suspect_days(conn, ip: str, first_utc: str, last_utc: str, it) -> No
     if not last_day:
         return
     conn.execute(
-        "INSERT INTO suspicious_access_days (ip, day, total, probe, authfail, ratelimited, errors4xx, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now')) "
+        "INSERT INTO suspicious_access_days (ip, day, total, probe, authfail, ratelimited, errors4xx, last_seen, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now')) "
         "ON CONFLICT(ip, day) DO UPDATE SET total = MAX(total, excluded.total), "
         "probe = MAX(probe, excluded.probe), authfail = MAX(authfail, excluded.authfail), "
         "ratelimited = MAX(ratelimited, excluded.ratelimited), errors4xx = MAX(errors4xx, excluded.errors4xx), "
+        "last_seen = MAX(COALESCE(last_seen, ''), excluded.last_seen), "
         "updated_at = datetime('now')",
-        (ip, last_day, it.total, it.probe, it.authfail, it.ratelimited, it.errors4xx))
+        (ip, last_day, it.total, it.probe, it.authfail, it.ratelimited, it.errors4xx, last_utc))
     if first_day and first_day != last_day:
         conn.execute(
             "INSERT OR IGNORE INTO suspicious_access_days (ip, day, updated_at) VALUES (?, ?, datetime('now'))",
@@ -3534,7 +3541,8 @@ def admin_suspicious_access(hours: int = 24, include_dismissed: bool = False, li
                     f"SELECT ip, country, region, city, org FROM ip_geo_cache WHERE ip IN ({q})", ips):
                 geos[g["ip"]] = dict(g)
             for d in conn.execute(
-                    f"SELECT ip, day, total, probe, authfail, ratelimited, errors4xx "
+                    f"SELECT ip, day, total, probe, authfail, ratelimited, errors4xx, "
+                    f"strftime('%H:%M:%S', last_seen, '+9 hours') AS last_time_jst "
                     f"FROM suspicious_access_days WHERE ip IN ({q}) ORDER BY day", ips):
                 days_by_ip.setdefault(d["ip"], []).append(dict(d))
             for b in conn.execute(

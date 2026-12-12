@@ -84,7 +84,7 @@ check("実起動の検査スクリプト(docker_loadtest.sh)が存在する", (R
 print("F. バージョン表記")
 cfg = (ROOT / "app/config.py").read_text(encoding="utf-8")
 ver = re.search(r'^APP_VERSION\s*=\s*"(ver[\d.]+)"', cfg, re.M).group(1)
-check("APP_VERSION=ver1.5.23", ver == "ver1.5.23", f"(実際 {ver})")
+check("APP_VERSIONがver1.5.23以降", tuple(map(int, ver[3:].split("."))) >= (1, 5, 23), ver)
 check("CHANGELOG.mdに見出しがある", f"## {ver}" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
 rn = json.loads((ROOT / "release_notes.json").read_text(encoding="utf-8"))["versions"]
 check("release_notes.jsonの先頭がAPP_VERSIONと同じ", rn[0]["version"] == ver, f"(実際 {rn[0]['version']})")

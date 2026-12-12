@@ -141,7 +141,8 @@ def build_history(cur_first_seen: str, days: list[dict], bans: list[dict], block
         lv = suspect_level(d)
         if _LEVEL_ORDER[lv] > _LEVEL_ORDER[best]:
             best = lv
-        day_rows.append({"day": d["day"], "level": lv, "probe": d["probe"], "authfail": d["authfail"],
+        day_rows.append({"day": d["day"], "last_time_jst": d.get("last_time_jst"),
+                         "level": lv, "probe": d["probe"], "authfail": d["authfail"],
                          "ratelimited": d["ratelimited"], "errors4xx": d["errors4xx"]})
     real_bans = [b for b in bans if b.get("action") == "ban" and b.get("mode") == "ban"]
     for b in real_bans:
